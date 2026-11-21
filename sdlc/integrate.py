@@ -5,7 +5,8 @@ Gates, each a refusal with its resolution:
 - runs from the main checkout on the integration branch with no modified
   tracked files, so the squash and the test run see only the unit;
 - the latest verdict is a pass for the branch's current head;
-- the branch changes no protected file against its base;
+- the branch changes no protected file against its base, and no doc that
+  main's DOCUMENTS.md marks validated or under revision (D26);
 - the squash merge applies without conflict;
 - the contract's test command passes on the merged tree.
 
@@ -23,8 +24,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import git
-from .protected import INTEGRATION_BRANCHES, is_protected
+from . import git, substrate
+from .protected import INTEGRATION_BRANCHES, is_protected, unit_refusal
 from .review import find_record, past_reviews
 
 REFUSE = 2
@@ -64,9 +65,12 @@ def gate(root: Path, unit: str) -> tuple[dict, dict, list[str], list[str]]:
         problems.append(f"latest verdict (round {latest['round']}) is FAIL; repair and review again.")
 
     changed = git.run(["diff", "--name-only", rec["base_sha"], head], root).split()
+    docs = substrate.documents(root, "HEAD")
     for p in changed:
         if is_protected(p):
             problems.append(f"{p} is protected and changed on the branch; the writer cannot alter direction or its own approval.")
+        elif (why := unit_refusal(p, docs.status_of(p))):
+            problems.append(f"{why} It changed on the branch; take the change out and review again.")
     if not changed:
         problems.append("the branch changes nothing.")
     rec["head"] = head
@@ -123,7 +127,7 @@ def main(unit: str, do_apply: bool, cwd: Path | None = None) -> int:
     try:
         root = git.toplevel(cwd)
         rec, verdict, changed, problems = gate(root, unit)
-    except (git.GitError, OSError, KeyError, json.JSONDecodeError) as e:
+    except (git.GitError, OSError, KeyError, ValueError) as e:
         print(f"sdlc integrate: cannot run the gate ({e}); refusing.", file=sys.stderr)
         return REFUSE
     if problems:

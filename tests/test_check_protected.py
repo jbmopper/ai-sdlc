@@ -212,3 +212,152 @@ def test_hook_with_no_path_proceeds(repo):
     git(repo, "checkout", "-q", "-b", "unit/x")
     r = sdlc(repo, "--from-hook", stdin=hook_json(repo, "Edit"))
     assert r.returncode == 0
+
+
+# --- document status: validated docs are protected (D26) ---------------------
+
+DECISIONS = (
+    "# Decisions\n\n| # | Date | Decision |\n|---|---|---|\n"
+    "| ~~D1~~ | ~~2026-01-01~~ | ~~The spec is validated.~~ Superseded by D2. |\n"
+    "| D2 | 2026-01-02 | Reopen the spec. |\n"
+    "| D3 | 2026-01-03 | The spec is validated again. |\n")
+
+
+def documents(*rows):
+    head = "# Documents\n\n| Doc | Purpose | Status |\n|---|---|---|\n"
+    return head + "".join(f"| [{p}]({p}) | A doc | {s} |\n" for p, s in rows)
+
+
+def commit(repo, msg="c"):
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", msg)
+
+
+@pytest.fixture
+def spec_repo(repo):
+    (repo / "SPEC.md").write_text("# spec\n")
+    (repo / "design.md").write_text("# design\n")
+    (repo / "DECISIONS.md").write_text(DECISIONS)
+    (repo / "DOCUMENTS.md").write_text(documents(("SPEC.md", "validated D3"), ("design.md", "derived D3")))
+    commit(repo, "validate the spec")
+    return repo
+
+
+def test_unit_cannot_change_a_validated_doc_but_can_change_a_derived_one(spec_repo):
+    git(spec_repo, "checkout", "-q", "-b", "unit/x")
+    stage(spec_repo, "design.md")
+    assert sdlc(spec_repo).returncode == 0
+    stage(spec_repo, "SPEC.md")
+    r = sdlc(spec_repo)
+    assert r.returncode == 2
+    assert "SPEC.md is validated (D3); a unit cannot change the specification it is held to" in r.stderr
+    assert "design.md" not in r.stderr
+
+
+def test_unit_cannot_change_a_doc_under_revision(spec_repo):
+    (spec_repo / "DOCUMENTS.md").write_text(documents(("SPEC.md", "under revision D2")))
+    commit(spec_repo)
+    git(spec_repo, "checkout", "-q", "-b", "unit/x")
+    stage(spec_repo, "SPEC.md")
+    r = sdlc(spec_repo)
+    assert r.returncode == 2 and "SPEC.md is under revision (D2)" in r.stderr
+
+
+def test_main_refuses_a_change_to_a_validated_doc_and_names_the_way_through(spec_repo):
+    stage(spec_repo, "SPEC.md")
+    r = sdlc(spec_repo)
+    assert r.returncode == 2
+    assert "SPEC.md is validated (D3)" in r.stderr and "`under revision Dn`" in r.stderr
+
+
+def test_main_allows_the_change_once_the_row_is_under_revision(spec_repo):
+    stage(spec_repo, "SPEC.md")
+    stage(spec_repo, "DOCUMENTS.md", documents(("SPEC.md", "under revision D2")))
+    assert sdlc(spec_repo).returncode == 0
+    commit(spec_repo, "reopen")
+    stage(spec_repo, "SPEC.md", "revised\n")
+    assert sdlc(spec_repo).returncode == 0
+
+
+def test_the_staged_row_counts_not_the_working_tree(spec_repo):
+    stage(spec_repo, "SPEC.md")
+    (spec_repo / "DOCUMENTS.md").write_text(documents(("SPEC.md", "under revision D2")))  # not staged
+    assert sdlc(spec_repo).returncode == 2
+
+
+def test_under_revision_must_cite_a_live_decision(spec_repo):
+    for d in ("D1", "D9"):  # superseded, and absent
+        stage(spec_repo, "SPEC.md")
+        stage(spec_repo, "DOCUMENTS.md", documents(("SPEC.md", f"under revision {d}")))
+        r = sdlc(spec_repo)
+        assert r.returncode == 2 and f"marked under revision by {d}, which is not a live decision" in r.stderr
+
+
+def test_clearing_the_status_does_not_unlock_a_validated_doc(spec_repo):
+    stage(spec_repo, "SPEC.md")
+    stage(spec_repo, "DOCUMENTS.md", documents(("SPEC.md", "")))
+    r = sdlc(spec_repo)
+    assert r.returncode == 2 and "SPEC.md is validated (D3)" in r.stderr
+
+
+def test_the_validating_commit_may_change_the_doc_and_then_it_is_locked(spec_repo):
+    (spec_repo / "DOCUMENTS.md").write_text(documents(("SPEC.md", "under revision D2")))
+    commit(spec_repo, "reopen")
+    stage(spec_repo, "SPEC.md", "final\n")
+    stage(spec_repo, "DOCUMENTS.md", documents(("SPEC.md", "validated D3")))
+    assert sdlc(spec_repo).returncode == 0
+    commit(spec_repo, "validate")
+    stage(spec_repo, "SPEC.md", "drift\n")
+    assert sdlc(spec_repo).returncode == 2
+
+
+def test_a_first_validation_may_change_the_doc(repo):
+    (repo / "SPEC.md").write_text("# spec\n")
+    (repo / "DECISIONS.md").write_text(DECISIONS)
+    (repo / "DOCUMENTS.md").write_text(documents(("SPEC.md", "")))
+    commit(repo)
+    stage(repo, "SPEC.md", "final\n")
+    stage(repo, "DOCUMENTS.md", documents(("SPEC.md", "validated D3")))
+    assert sdlc(repo).returncode == 0
+
+
+def test_a_listed_directory_covers_the_files_under_it(spec_repo):
+    (spec_repo / "spec").mkdir()
+    (spec_repo / "spec" / "a.md").write_text("a\n")
+    (spec_repo / "DOCUMENTS.md").write_text(documents(("spec/", "validated D3")))
+    commit(spec_repo)
+    stage(spec_repo, "spec/a.md")
+    r = sdlc(spec_repo)
+    assert r.returncode == 2 and "spec/a.md is validated (D3)" in r.stderr
+
+
+def test_an_unreadable_status_refuses_until_documents_md_is_fixed(spec_repo):
+    stage(spec_repo, "DOCUMENTS.md", documents(("SPEC.md", "validted D3")))
+    stage(spec_repo, "src/a.py")
+    r = sdlc(spec_repo)
+    assert r.returncode == 2
+    assert "'validted D3' for SPEC.md is not one the tools read" in r.stderr
+    fix = hook_json(spec_repo, "Edit", file_path=str(spec_repo / "DOCUMENTS.md"))
+    assert sdlc(spec_repo, "--from-hook", stdin=fix).returncode == 0
+
+
+def test_a_table_without_a_status_column_carries_no_status(repo):
+    (repo / "SPEC.md").write_text("# spec\n")
+    (repo / "DOCUMENTS.md").write_text("# Documents\n\n| Doc | Purpose |\n|---|---|\n| [SPEC.md](SPEC.md) | validated D3 |\n")
+    commit(repo)
+    stage(repo, "SPEC.md")
+    assert sdlc(repo).returncode == 0
+
+
+def test_hook_refuses_an_edit_to_a_validated_doc_on_main_until_the_row_changes(spec_repo):
+    edit = hook_json(spec_repo, "Edit", file_path=str(spec_repo / "SPEC.md"))
+    r = sdlc(spec_repo, "--from-hook", stdin=edit)
+    assert r.returncode == 2 and "SPEC.md is validated (D3)" in r.stderr
+    (spec_repo / "DOCUMENTS.md").write_text(documents(("SPEC.md", "under revision D2")))
+    assert sdlc(spec_repo, "--from-hook", stdin=edit).returncode == 0
+
+
+def test_hook_refuses_an_edit_to_a_validated_doc_in_a_unit(spec_repo):
+    git(spec_repo, "checkout", "-q", "-b", "unit/x")
+    r = sdlc(spec_repo, "--from-hook", stdin=hook_json(spec_repo, "Write", file_path=str(spec_repo / "SPEC.md")))
+    assert r.returncode == 2 and "a unit cannot change the specification" in r.stderr

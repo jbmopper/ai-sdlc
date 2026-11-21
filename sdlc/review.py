@@ -111,6 +111,8 @@ def build_package(rec: dict, root: Path, head: str, test_result: subprocess.Comp
             body = git.run(["show", f"{base}:{doc}"], root)
         except git.GitError:
             body = "(not present at the base commit)"
+        except UnicodeDecodeError:
+            body = "(not a text file, so it is not included; the contract should cite a text extract of it)"
         cited += [f"## {doc} (at base {base[:10]})", "", body, ""]
     log = git.run(["log", "--format=- %h %s%n%b", f"{base}..{head}"], root)
     stat = git.run(["diff", "--stat", base, head], root)

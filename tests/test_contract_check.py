@@ -149,3 +149,66 @@ def test_wrong_location_or_name_is_refused(project):
 def test_nonexistent_file_is_refused(project):
     r = check(project, project / "contracts" / "nope.md")
     assert r.returncode == 2 and "does not exist" in r.stderr
+
+
+# --- document status (D25) and citations of any listed file ------------------
+
+def documents(*rows):
+    head = "# Documents\n\n| Doc | Purpose | Status |\n|---|---|---|\n"
+    return head + "".join(f"| [{p}]({p}) | A doc | {s} |\n" for p, s in rows)
+
+
+def test_validated_doc_can_be_cited(project):
+    (project / "DOCUMENTS.md").write_text(documents(("docs/spec.md", "validated D3")))
+    r = check(project, write(project, GOOD.replace("D2", "D3")))
+    assert r.returncode == 0, r.stderr
+
+
+def test_doc_under_revision_cannot_be_cited(project):
+    (project / "DOCUMENTS.md").write_text(documents(("docs/spec.md", "under revision D3")))
+    r = check(project, write(project, GOOD.replace("D2", "D3")))
+    assert r.returncode == 2 and "docs/spec.md is under revision (D3)" in r.stderr
+
+
+def test_doc_validated_or_derived_by_a_superseded_decision_cannot_be_cited(project):
+    (project / "DOCUMENTS.md").write_text(documents(("docs/spec.md", "validated D2")))
+    r = check(project, write(project, GOOD.replace("D2", "D3")))
+    assert r.returncode == 2 and "marked validated by D2, which is superseded" in r.stderr
+    (project / "DOCUMENTS.md").write_text(documents(("docs/spec.md", "derived D2")))
+    r = check(project, write(project, GOOD.replace("D2", "D3")))
+    assert r.returncode == 2 and "derived from the specification D2 validated" in r.stderr
+
+
+def test_status_citing_an_unknown_decision_is_refused(project):
+    (project / "DOCUMENTS.md").write_text(documents(("docs/spec.md", "derived D99")))
+    r = check(project, write(project, GOOD.replace("D2", "D3")))
+    assert r.returncode == 2 and "marked derived by D99, which is not in DECISIONS.md" in r.stderr
+
+
+def test_unreadable_status_is_refused(project):
+    (project / "DOCUMENTS.md").write_text(documents(("docs/spec.md", "approved")))
+    r = check(project, write(project, GOOD.replace("D2", "D3")))
+    assert r.returncode == 2 and "'approved' for docs/spec.md is not one the tools read" in r.stderr
+
+
+def test_listed_files_of_any_type_are_cited_and_code_references_are_not(project):
+    import json
+    (project / "sources").mkdir()
+    (project / "sources" / "statute.txt").write_text("the law\n")
+    (project / "sources" / "txt").mkdir()
+    (project / "sources" / "txt" / "rules.txt").write_text("the rules\n")
+    (project / "src").mkdir()
+    (project / "src" / "a.py").write_text("x = 1\n")
+    (project / "DOCUMENTS.md").write_text(documents(("docs/spec.md", ""), ("sources/statute.txt", ""), ("sources/txt/", "")))
+    inputs = ("[spec](docs/spec.md) section 3; D3. The [statute](sources/statute.txt) and `sources/txt/rules.txt`. "
+              "Code: [a](src/a.py), `src/a.py`, `parse_row`, and <https://example.com/x.txt>.")
+    p = write(project, GOOD.replace("[spec](docs/spec.md) section 3; D2.", inputs))
+    r = check(project, p, "--json")
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout)["docs"] == ["docs/spec.md", "sources/statute.txt", "sources/txt/rules.txt"]
+
+
+def test_link_to_a_missing_path_is_refused(project):
+    p = write(project, GOOD.replace("D2.", "D3. See [the statute](sources/statue.txt)."))
+    r = check(project, p)
+    assert r.returncode == 2 and "Cited path sources/statue.txt does not exist" in r.stderr

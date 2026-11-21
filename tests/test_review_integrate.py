@@ -309,3 +309,46 @@ def test_integrate_refuses_conflict_and_leaves_main_clean(project):
     assert r.returncode == 2 and "conflicts" in r.stderr
     assert git(project, "rev-parse", "HEAD").strip() == before
     assert not git(project, "status", "--porcelain", "--untracked-files=no").strip()
+
+
+# --- document status and cited files of any type (D25, D26) -------------------
+
+def test_integrate_refuses_a_unit_that_changed_a_validated_doc(project):
+    (project / "DOCUMENTS.md").write_text(
+        "# Documents\n\n| Doc | Purpose | Status |\n|---|---|---|\n| [spec](docs/spec.md) | Spec | validated D3 |\n")
+    git(project, "add", "-A"); git(project, "commit", "-q", "-m", "validate the spec")
+    wt = worktree(project)
+    (wt / "docs" / "spec.md").write_text("# spec, as the writer would like it\n")
+    git(wt, "add", "-A")
+    git(wt, "commit", "-q", "--no-verify", "-m", "change the spec")  # the hook would refuse; integrate must too
+    assert sdlc(project, "review", UNIT).returncode == 0
+    r = sdlc(project, "integrate", UNIT, "--apply")
+    assert r.returncode == 2
+    assert "docs/spec.md is validated (D3); a unit cannot change the specification it is held to" in r.stderr
+    assert (project / "docs" / "spec.md").read_text() == "# spec\n"
+
+
+def test_reviewer_gets_cited_text_files_and_is_told_when_one_is_not_text(bare_repo, monkeypatch, tmp_path):
+    monkeypatch.setenv("SDLC_REVIEWER", FAKE)
+    capture = tmp_path / "pkg.md"
+    monkeypatch.setenv("FAKE_REVIEWER_CAPTURE", str(capture))
+    p = bare_repo
+    (p / "DOCUMENTS.md").write_text(
+        "# Documents\n\n| Doc | Purpose |\n|---|---|\n| [spec](docs/spec.md) | Spec |\n| [sources](sources/) | Primary texts |\n")
+    (p / "DECISIONS.md").write_text("# Decisions\n\n| # | Date | Decision |\n|---|---|---|\n| D3 | 2026-01-02 | Three. |\n")
+    (p / "docs").mkdir(); (p / "docs" / "spec.md").write_text("# spec\n")
+    (p / "sources").mkdir()
+    (p / "sources" / "statute.txt").write_text("Section 1. The law as enacted.\n")
+    (p / "sources" / "statute.pdf").write_bytes(b"%PDF-1.7\n\xff\xfe\x00\x80binary")
+    (p / "contracts").mkdir(); (p / "src").mkdir(); (p / "src" / "a.py").write_text("x = 1\n")
+    (p / "contracts" / f"{UNIT}.md").write_text(
+        CONTRACT.replace("D3.", "D3. `sources/statute.txt` and [the PDF](sources/statute.pdf)."))
+    git(p, "add", "-A"); git(p, "commit", "-q", "-m", "c")
+    r = sdlc(p, "dispatch", str(p / "contracts" / f"{UNIT}.md"), "--apply")
+    assert r.returncode == 0, r.stderr
+    write_change(p)
+    r = sdlc(p, "review", UNIT)
+    assert r.returncode == 0, r.stderr
+    pkg = capture.read_text()
+    assert "## sources/statute.txt (at base" in pkg and "Section 1. The law as enacted." in pkg
+    assert "## sources/statute.pdf (at base" in pkg and "not a text file, so it is not included" in pkg

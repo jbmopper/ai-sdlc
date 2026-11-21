@@ -31,6 +31,14 @@ def current_branch(cwd: Path | None = None) -> str | None:
         return None
 
 
+def show(spec: str, cwd: Path | None = None) -> str | None:
+    """The text at `<rev>:<path>` (`:<path>` is the index), or None when nothing is there."""
+    try:
+        return run(["show", spec], cwd)
+    except GitError:
+        return None
+
+
 def staged_paths(cwd: Path | None = None) -> list[str]:
     out = run(["diff", "--cached", "--name-only", "--no-renames", "-z"], cwd)
     return [p for p in out.split("\0") if p]
