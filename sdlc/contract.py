@@ -8,10 +8,17 @@ A contract passes when:
 - Authoritative inputs cite at least one document listed in DOCUMENTS.md or
   one decision in DECISIONS.md, and every citation resolves (listed doc,
   existing and unsuperseded D-number);
+- no cited doc is under revision, or validated or derived by a superseded
+  decision (D25);
 - a `Reserved:` line names the choices that return to Jules (or "none");
 - Effort and stopping carries `Turns:` and `Repairs:` as positive integers (D17);
 - Acceptance and closure carries a `Tests:` command, which review runs in the
   worktree and integrate runs on the merged result.
+
+A cited `.md` file must be listed. A cited file of any other type counts as an
+authoritative input, and goes to the reviewer, when it is listed or sits
+under a listed directory; otherwise it is a reference to code and is left
+alone, unless it is a link to a path that does not exist.
 
 The check prints what is missing and what would resolve it, and exits 2.
 On success it prints the parsed unit summary that `dispatch` consumes.
@@ -24,7 +31,8 @@ import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import git
+from . import git, substrate
+from .substrate import DERIVED, UNDER_REVISION, VALIDATED
 
 REFUSE = 2
 HEADINGS = (
@@ -79,31 +87,37 @@ def keyvalue(body: str, key: str) -> str | None:
     return m.group(1) if m else None
 
 
-def listed_docs(root: Path) -> set[str]:
-    index = root / "DOCUMENTS.md"
-    if not index.exists():
-        return set()
-    return {m.group(1) for m in re.finditer(r"\]\(([^)#]+)\)", index.read_text())}
+def citations(body: str, docs: substrate.Documents, root: Path) -> tuple[list[str], list[str], list[str]]:
+    """(cited documents, cited decisions, problems) in an Authoritative inputs section."""
+    links = [substrate.clean(m.group(1)) for m in re.finditer(r"\]\(([^)#\s]+)\)", body)]
+    ticks = [substrate.clean(t) for t in re.findall(r"`([^`\s]+)`", body)]
+    cited, problems = [], []
+    for path, is_link in [(p, True) for p in links] + [(p, False) for p in ticks]:
+        if "://" in path or path.startswith("mailto:") or path.endswith("/"):
+            continue
+        if path.endswith(".md") or docs.is_listed(path):
+            cited.append(path)
+        elif is_link and not (root / path).exists():
+            problems.append(f"Cited path {path} does not exist.")
+    return sorted(set(cited)), sorted(set(re.findall(r"\bD\d+\b", body))), problems
 
 
-def decision_ids(root: Path) -> tuple[set[str], set[str]]:
-    """(live, superseded) D-numbers from DECISIONS.md."""
-    log = root / "DECISIONS.md"
-    live, dead = set(), set()
-    if not log.exists():
-        return live, dead
-    for line in log.read_text().splitlines():
-        m = re.match(r"^\|\s*(~~)?(D\d+)(~~)?\s*\|", line)
-        if m:
-            (dead if m.group(1) else live).add(m.group(2))
-    return live, dead
-
-
-def citations(body: str) -> tuple[list[str], list[str]]:
-    docs = [m.group(1) for m in re.finditer(r"\]\(([^)#\s]+\.md)\)", body)]
-    docs += [m.group(1) for m in re.finditer(r"`([^`\s]+\.md)`", body)]
-    decisions = re.findall(r"\bD\d+\b", body)
-    return sorted(set(docs)), sorted(set(decisions))
+def status_problem(doc: str, status: substrate.Status | None, live: set[str], dead: set[str]) -> str | None:
+    """Why a doc with this status cannot be cited, or None when it can."""
+    if status is None:
+        return None
+    if status.kind == UNDER_REVISION:
+        return (f"Cited document {doc} is under revision ({status.decision}). No contract is written against it "
+                f"until a decision validates it again.")
+    if status.decision in dead and status.kind == VALIDATED:
+        return (f"Cited document {doc} is marked validated by {status.decision}, which is superseded. Its row in "
+                f"DOCUMENTS.md is out of date: mark it under revision, or name the decision that validated it again.")
+    if status.decision in dead and status.kind == DERIVED:
+        return (f"Cited document {doc} was derived from the specification {status.decision} validated, and "
+                f"{status.decision} is superseded. Derive or review it against the current specification before citing it.")
+    if status.decision not in live:
+        return f"Cited document {doc} is marked {status.kind} by {status.decision}, which is not in DECISIONS.md."
+    return None
 
 
 def check(path: Path) -> tuple[Contract | None, list[str]]:
@@ -153,14 +167,20 @@ def check(path: Path) -> tuple[Contract | None, list[str]]:
     if tests is None:
         problems.append("No `Tests:` line under Acceptance and closure. Name the command that establishes the change.")
 
-    docs, decisions = citations(sections.get("Authoritative inputs", ""))
+    try:
+        index = substrate.documents(root)
+    except substrate.SubstrateError as e:
+        return None, problems + [str(e)]
+    docs, decisions, broken = citations(sections.get("Authoritative inputs", ""), index, root)
+    problems += broken
     if not docs and not decisions:
         problems.append("Authoritative inputs cite nothing. Cite at least one document listed in DOCUMENTS.md or one D-number.")
-    listed = listed_docs(root)
+    live, dead = substrate.decisions(root)
     for d in docs:
-        if d not in listed:
+        if not index.is_listed(d):
             problems.append(f"Cited document {d} is not listed in DOCUMENTS.md, so it is not canonical.")
-    live, dead = decision_ids(root)
+        elif (why := status_problem(d, index.status_of(d), live, dead)):
+            problems.append(why)
     for d in decisions:
         if d in dead:
             problems.append(f"{d} is superseded in DECISIONS.md; cite the decision that replaced it.")

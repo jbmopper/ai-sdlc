@@ -1,8 +1,15 @@
-"""`sdlc check-protected`: refuse changes to protected files on a work branch.
+"""`sdlc check-protected`: refuse changes to protected files.
 
 Protected files hold Jules's direction or the record of a unit's approval. On
 an integration branch (main) they are edited by Jules or the coordinator. On
 any other branch, or with a detached HEAD, a change to them is refused.
+
+A doc whose DOCUMENTS.md Status is `validated` is protected too (D26). A unit
+cannot change it, nor one that is `under revision`. On main it cannot change
+until its Status says `under revision`, citing a live decision; the commit
+that makes that change, and the one that validates it again, may carry edits
+to the doc. The machine cannot tell Jules from an agent on main, so there
+the gate checks the procedure, not the actor.
 
 Three callers, one gate:
 
@@ -23,7 +30,8 @@ import json
 import sys
 from pathlib import Path, PurePosixPath
 
-from . import git
+from . import git, substrate
+from .substrate import UNDER_REVISION, VALIDATED, Status
 
 PROTECTED_FILES = ("AGENTS.md", "CLAUDE.md", "DECISIONS.md", "DOCUMENTS.md")
 PROTECTED_DIRS = ("contracts", ".sdlc")
@@ -66,16 +74,48 @@ def why_protected(relpath: str, branch: str | None) -> str:
     return f"{relpath} is protected on {where}. {fix}"
 
 
-def check_paths(paths: list[str], root: Path, branch: str | None) -> list[str]:
-    """Return refusal messages for protected paths. Empty means proceed."""
-    if branch in INTEGRATION_BRANCHES:
+def unit_refusal(relpath: str, status: Status | None) -> str | None:
+    """Why a unit cannot change a doc with this status, or None when it can."""
+    if status is None or status.kind not in (VALIDATED, UNDER_REVISION):
+        return None
+    if status.kind == VALIDATED:
+        return f"{relpath} is validated ({status.decision}); a unit cannot change the specification it is held to."
+    return f"{relpath} is under revision ({status.decision}); it changes on main, in architecture, not in a unit."
+
+
+def status_refusals(rels: list[str], root: Path, branch: str | None, staged: bool) -> list[str]:
+    """Refusals that come from a doc's DOCUMENTS.md Status. `staged` reads the index, as a commit will."""
+    rels = [r for r in rels if r not in (substrate.DOCUMENTS, substrate.DECISIONS)]
+    if not rels:
         return []
+    at = ":" if staged else None
+    now = substrate.documents(root, at)
+    if branch not in INTEGRATION_BRANCHES:
+        hint = "Put what you found in a commit body; a change of intent returns through architecture."
+        return [f"{m} {hint}" for r in rels if (m := unit_refusal(r, now.status_of(r)))]
+    before = substrate.documents(root, "HEAD", strict=False)
+    live, _ = substrate.decisions(root, at)
     msgs = []
-    for p in paths:
-        rel = relative_to_repo(p, root) if Path(p).is_absolute() else p
-        if rel is not None and is_protected(rel):
-            msgs.append(why_protected(rel, branch))
+    for r in rels:
+        was, is_ = before.status_of(r), now.status_of(r)
+        if was and was.kind == VALIDATED and not (is_ and is_.kind == UNDER_REVISION):
+            msgs.append(
+                f"{r} is validated ({was.decision}). To revise it, Jules records a decision reopening it, and its "
+                f"Status in {substrate.DOCUMENTS} becomes `under revision Dn` citing that decision. Then it can change.")
+        elif is_ and is_.kind in (VALIDATED, UNDER_REVISION) and is_.decision not in live:
+            msgs.append(
+                f"{r} is marked {is_.kind} by {is_.decision}, which is not a live decision in {substrate.DECISIONS}. "
+                f"Record the decision first, or correct the Status cell.")
     return msgs
+
+
+def check_paths(paths: list[str], root: Path, branch: str | None, staged: bool = False) -> list[str]:
+    """Return refusal messages for protected paths. Empty means proceed."""
+    rels = [r for p in paths if (r := relative_to_repo(p, root) if Path(p).is_absolute() else p) is not None]
+    msgs = []
+    if branch not in INTEGRATION_BRANCHES:
+        msgs += [why_protected(r, branch) for r in rels if is_protected(r)]
+    return msgs + status_refusals(rels, root, branch, staged)
 
 
 def check_push(stdin_lines: list[str], branch: str | None) -> list[str]:
@@ -145,7 +185,7 @@ def main(paths: list[str], push: bool, from_hook: bool, stdin=sys.stdin, cwd: Pa
             if push:
                 msgs = check_push(stdin.read().splitlines(), branch)
             else:
-                msgs = check_paths(paths or git.staged_paths(cwd), root, branch)
+                msgs = check_paths(paths or git.staged_paths(cwd), root, branch, staged=not paths)
     except (git.GitError, ValueError, OSError) as e:
         print(f"sdlc check-protected: cannot run the gate ({e}); refusing.", file=sys.stderr)
         return REFUSE
