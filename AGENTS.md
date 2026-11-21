@@ -15,6 +15,7 @@ Read [DOCUMENTS.md](DOCUMENTS.md) and [DECISIONS.md](DECISIONS.md) before doing 
 
 - **Never assume.** If something is undecided or ambiguous, ask Jules.
 - **Only listed docs are canonical, and only as far as their row says.** DOCUMENTS.md lists them. A row that marks a doc as a draft, research, notes, or otherwise not validated makes it input, never direction. Anything unlisted is not canonical.
+- **A validated doc changes only through a decision.** Once a doc's Status in DOCUMENTS.md says `validated`, nobody edits it until Jules records a decision reopening it and its Status says `under revision`. A `derived` doc is direction as far as it agrees with the specification it was derived from; the specification governs.
 - **Only validated decisions go in DECISIONS.md.** Agents propose entries. Jules validates them.
 - **DECISIONS.md is append-only.** A reversed decision is struck through, and notes the decision that supersedes it.
 - **Claude first, provider agnostic.** Logic lives in scripts under `bin/` that any agent or Jules can run. Hooks are thin wrappers that call those scripts; they never hold logic of their own.
