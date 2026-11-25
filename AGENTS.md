@@ -24,6 +24,7 @@ Read [DOCUMENTS.md](DOCUMENTS.md) and [DECISIONS.md](DECISIONS.md) before doing 
 - **Never print secret values.**
 - **Work in branches and commit as you go.** Merge gates are what this repo builds; until they exist here, don't merge without Jules.
 - **Keep wrong turns out.** Abandoned ideas never go anywhere a future session will read. Unvalidated work in the repo says so, in its DOCUMENTS.md row and at the top of the file.
+- **Remediate without restating.** When Jules has an idea removed, the commit message is "Remediate agent confusion" with no body, and nothing in the repo says what was removed or why. Never read the diff of a commit with that message, or look anywhere else for what it removed: it was removed so that no agent picks it up again.
 - **Agent memory stays empty.** All persistent context lives in this repo.
 - **Don't clutter.** Create a file only when it's needed. Scratch work goes outside the repo.
 - **In repository content, write "Jules" and "agents," never "I."** Many agents and sessions write these documents, and a first person means nothing to the next reader. In conversation, talk normally.
