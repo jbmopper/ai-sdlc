@@ -9,5 +9,7 @@ and has tests. A hook that cannot find `sdlc` fails closed.
   absolute) and `@CHAINED@` with any pre-existing hook,
   which runs after the gate passes. Provider agnostic.
 - `claude/settings.json`: a Claude Code hook fragment, merged into the adopted
-  project's `.claude/settings.json` by `sdlc adopt`. Gives the writer an
+  project's `.claude/settings.local.json` by `sdlc adopt` and `sdlc sync`.
+  That file is per machine and gitignored, because the hook carries this
+  machine's path to `bin/sdlc` (D28). Gives the writer an
   immediate refusal instead of a failure at commit time.

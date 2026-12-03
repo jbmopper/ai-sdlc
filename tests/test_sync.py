@@ -67,6 +67,23 @@ def test_freshly_adopted_project_is_current(bare_repo):
         assert f"already current: {bare_repo / name}" in r.stdout
 
 
+
+def test_sync_moves_a_committed_claude_hook_to_local_settings(bare_repo):
+    import json
+    sdlc(bare_repo, "adopt", str(bare_repo), "--apply", "--description", "a test project")
+    local = bare_repo / ".claude" / "settings.local.json"
+    shared = bare_repo / ".claude" / "settings.json"
+    local.rename(shared)  # as an adopt from before the move left it
+    commit_all(bare_repo, "adopt")
+    r = sdlc(bare_repo, "sync", str(bare_repo))
+    assert r.returncode == 0, r.stderr
+    assert f"would delete (it held only the PreToolUse hook, now per machine): {shared}" in r.stdout
+    assert shared.exists() and not local.exists()
+    r = sdlc(bare_repo, "sync", str(bare_repo), "--apply")
+    assert r.returncode == 0, r.stderr
+    assert not shared.exists()
+    assert "check-protected --from-hook" in json.loads(local.read_text())["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+
 def test_template_changes_merge_and_project_edits_survive(bare_repo, source):
     adopt_from(source, bare_repo)
     edit(bare_repo / "AGENTS.md", "## Rules\n", "## Rules\n\n- **Project rule.** Kept by sync.\n")
