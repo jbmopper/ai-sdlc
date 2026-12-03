@@ -14,7 +14,9 @@ AGENTS.md. A project adopted before the marker existed has none; sync then
 infers the base as the past template closest to the project's AGENTS.md and
 says which commit it chose.
 
-The git hooks, the Claude hook, and .gitignore are refreshed as `adopt` does.
+The git hooks, the Claude hook, and .gitignore are refreshed as `adopt` does,
+which also moves a Claude hook found in the committed `.claude/settings.json`
+to `.claude/settings.local.json`.
 
 Dry-run by default: prints each change as a diff. `--apply` writes the files
 and the new marker; it does not commit. Refuses, writing nothing, when the
@@ -187,7 +189,7 @@ def plan(repo: Path, source: Path = adopt.HERE) -> tuple[list[tuple[str, Path, s
 def main(repo: str, apply: bool, source: Path = adopt.HERE) -> int:
     try:
         items, head, base_note, plumbing = plan(Path(repo), source)
-    except (SyncError, git.GitError, OSError) as e:
+    except (SyncError, adopt.AdoptError, git.GitError, OSError, ValueError) as e:
         print(f"sdlc sync: {e}", file=sys.stderr)
         return REFUSE
     print(f"sdlc sync {repo}: {'applied' if apply else 'dry run (pass --apply to perform)'}")
